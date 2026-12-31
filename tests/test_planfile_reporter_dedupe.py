@@ -10,6 +10,7 @@ because PLF-1950 from a month earlier still held the fingerprint).
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,13 +95,77 @@ def test_build_ticket_command_marks_configured_integrations(tmp_path):
     assert "--sync" not in cmd
 
 
-def test_sync_on_change_adds_planfile_auto_sync_flag(tmp_path):
+NAME = "[AUTO-DIAG] wup-svc probe down"
+
+
+def _synced_reporter(tmp_path: Path, monkeypatch, tickets: list, *, create_times_out=False, sync_times_out=False):
+    """A reporter on a fake Planfile store that is slow to create or to synchronise."""
     rep = PlanfileReporter(
         tmp_path,
-        PlanfileConfig(enabled=True, integrations=["github"], sync_on_change=True),
+        PlanfileConfig(enabled=True, integrations=["github"], sync_on_change=True, complete_on_recovery=True),
     )
+    calls = []
 
-    assert "--sync" in rep._build_ticket_cmd("test", "description", "")
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if "list" in cmd:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(tickets), stderr="")
+        if "show" in cmd:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                next(t for t in tickets if t["id"] == cmd[3])), stderr="")
+        if "create" in cmd:
+            tickets.append({"id": f"PLF-{len(tickets) + 10}", "name": cmd[3], "status": "open"})
+            if create_times_out:
+                raise subprocess.TimeoutExpired(cmd, 30)
+            return SimpleNamespace(returncode=0, stdout=f"✓ Created {tickets[-1]['id']}", stderr="")
+        if "sync" in cmd and sync_times_out:
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(reporter_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(rep, "_wait_for_planfile_store_ready", lambda timeout_s=30.0: True)
+    return rep, calls
+
+
+def _created(calls):
+    return [cmd for cmd in calls if "create" in cmd]
+
+
+@pytest.mark.parametrize("slow", ["create_times_out", "sync_times_out"])
+def test_slow_planfile_does_not_lose_the_ticket_number(tmp_path, monkeypatch, slow):
+    rep, calls = _synced_reporter(tmp_path, monkeypatch, [], **{slow: True})
+
+    first = rep.report_failure(**FAIL)
+    second = rep.report_failure(**{**FAIL, "message": "another message"})
+
+    assert first == second == "PLF-10"
+    assert len(_created(calls)) == 1
+    rep.clear_service_stage(service="svc", stage="probe")
+    assert ["planfile", "ticket", "complete", "PLF-10"] in [cmd[:4] for cmd in calls]
+
+
+def test_ticket_is_stored_before_it_is_synchronised(tmp_path, monkeypatch):
+    rep, calls = _synced_reporter(tmp_path, monkeypatch, [])
+    stored = []
+    monkeypatch.setattr(rep, "_sync_configured_integrations", lambda ticket_id: stored.append(
+        (ticket_id, [v["ticket_id"] for v in rep._load_dedupe().values()])))
+
+    rep.report_failure(**FAIL)
+
+    assert stored == [("PLF-10", ["PLF-10"])]
+    assert "--sync" not in _created(calls)[0]
+
+
+def test_unrecorded_open_ticket_is_reused(tmp_path, monkeypatch):
+    rep, calls = _synced_reporter(tmp_path, monkeypatch, [
+        {"id": "PLF-9", "name": NAME, "status": "open"},
+        {"id": "PLF-10", "name": NAME, "status": "in_progress"},
+        {"id": "PLF-11", "name": NAME, "status": "done"},
+        {"id": "PLF-12", "name": "[AUTO-DIAG] wup-other probe down", "status": "open"},
+    ])
+
+    assert rep.report_failure(**FAIL) == "PLF-10"
+    assert not _created(calls)
 
 
 def test_recovery_completes_open_ticket_when_enabled(tmp_path, monkeypatch):
@@ -122,7 +187,7 @@ def test_recovery_completes_open_ticket_when_enabled(tmp_path, monkeypatch):
 
     assert json.loads(rep.dedupe_path.read_text(encoding="utf-8")) == {}
     assert ["planfile", "ticket", "complete", "PLF-1"] == calls[-2][:4]
-    assert calls[-1] == ["planfile", "sync", "github", ".", "--direction", "to"]
+    assert calls[-1] == ["planfile", "sync", "github", ".", "--direction", "to", "--ticket", "PLF-1"]
 
 
 def test_recovery_keeps_dedupe_entry_when_completion_fails(tmp_path, monkeypatch):

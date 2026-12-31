@@ -248,13 +248,13 @@ def test_planfile_reporter_creates_deduped_ticket(monkeypatch):
         # ticket may ever be created for the same open fingerprint.
         create_calls = [c for c in calls if c[:3] == ["planfile", "ticket", "create"]]
         assert len(create_calls) == 1
-        assert calls[0][:3] == ["planfile", "ticket", "create"]
-        assert "--label" in calls[0]
-        assert "llm-ready" in calls[0]
+        created = create_calls[0]
+        assert "--label" in created
+        assert "llm-ready" in created
         # Runtime evidence remains linked in the description but must not
         # become Koru's source-edit scope in Planfile ``files``.
-        assert "--files" not in calls[0]
-        description = calls[0][calls[0].index("--description") + 1]
+        assert "--files" not in created
+        description = created[created.index("--description") + 1]
         assert ".wup/tracks/one.json" in description
 
 
@@ -264,7 +264,8 @@ def test_planfile_reporter_clears_dedupe_after_recovery(monkeypatch):
         calls = []
 
         def fake_run(cmd, **kwargs):
-            calls.append(cmd)
+            if "create" in cmd:
+                calls.append(cmd)
             ticket_id = f"PLF-{999 + len(calls)}"
             return CompletedProcess(cmd, returncode=0, stdout=f"Created {ticket_id}\n", stderr="")
 
@@ -295,7 +296,8 @@ def test_planfile_reporter_retries_without_files_for_old_planfile_cli(monkeypatc
         calls = []
 
         def fake_run(cmd, **kwargs):
-            calls.append(cmd)
+            if "create" in cmd:
+                calls.append(cmd)
             if "--files" in cmd:
                 return CompletedProcess(cmd, returncode=2, stdout="", stderr="Error: No such option: --files")
             return CompletedProcess(cmd, returncode=0, stdout="Created PLF-998\n", stderr="")
