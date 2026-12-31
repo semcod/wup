@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Duplicate failure tickets.** When GitHub was slow, WUP gave up on
+  `planfile ticket create --sync` after 30 s and forgot the ticket it had just
+  created, so every later failure filed another one and recovery closed none.
+  WUP now stores the number first and synchronises only that ticket afterwards.
+  An open ticket with the same name is reused (PLF-17535).
 - **`wup health --failed-only` exit code.** When every service is up, the
   filtered snapshot was empty and fell into the "no watcher state" branch,
   returning exit 3 instead of 0. The `has_state` check now distinguishes

@@ -63,9 +63,18 @@ class PlanfileReporter:
             message=message,
             track_file=track_file,
         )
-        result = self._create_ticket(name=name, description=description, track_file=track_file)
+        # The registry can miss a ticket that exists: an interrupted create, or a
+        # lost registry file. Use that ticket instead of filing the same one again.
+        adopted = self._find_open_ticket(name)
+        result = (adopted, "") if adopted else self._create_ticket(
+            name=name, description=description, track_file=track_file
+        )
         if result is None:
-            return None
+            # A create that timed out may still have stored its ticket.
+            adopted = self._find_open_ticket(name)
+            if adopted is None:
+                return None
+            result = (adopted, "")
 
         ticket_id, stdout = result
         dedupe[fingerprint] = {
@@ -77,8 +86,34 @@ class PlanfileReporter:
             "stdout": stdout,
         }
         self._save_dedupe(dedupe)
-        self.console.print(f"[yellow]🧾 WUP created planfile ticket {ticket_id}: {name}[/yellow]")
+        verb = "reuses" if adopted else "created"
+        self.console.print(f"[yellow]🧾 WUP {verb} planfile ticket {ticket_id}: {name}[/yellow]")
+        # Only after the number is stored: the network must not decide whether
+        # WUP remembers the ticket.
+        self._sync_configured_integrations(ticket_id)
         return ticket_id
+
+    def _find_open_ticket(self, name: str) -> Optional[str]:
+        """Return the newest unfinished ticket with this exact name, or None."""
+        outcome = self._run_planfile([
+            self.config.command, "ticket", "list", "--sprint", self.config.sprint,
+            "--status", "all", "--format", "json",
+        ])
+        if outcome is None or outcome[0] != 0:
+            return None
+        try:
+            tickets = json.loads(outcome[1])
+        except ValueError:
+            return None
+        if not isinstance(tickets, list):
+            return None
+        found = [
+            ticket["id"] for ticket in tickets
+            if isinstance(ticket, dict) and ticket.get("name") == name
+            and self._parse_ticket_id(str(ticket.get("id") or "")) == ticket.get("id")
+            and not self._status_is_closed(ticket.get("status"))
+        ]
+        return max(found, key=lambda ticket_id: int(ticket_id.rsplit("-", 1)[1]), default=None)
 
     # Only IMMUTABLE_TERMINAL_STATUSES may be cached forever. Planfile's
     # broader TERMINAL_STATUSES includes blocked/failed, which may be retried.
@@ -277,16 +312,17 @@ class PlanfileReporter:
                 f"[yellow]planfile ticket recovery completion failed for {ticket_id}: {stderr or f'rc={returncode}'}[/yellow]"
             )
             return False
-        self._sync_configured_integrations()
+        self._sync_configured_integrations(ticket_id)
         return True
 
-    def _sync_configured_integrations(self) -> None:
-        """Publish only tickets explicitly assigned to configured integrations."""
+    def _sync_configured_integrations(self, ticket_id: str) -> None:
+        """Publish one ticket to the configured integrations."""
         if not self.config.sync_on_change:
             return
         for integration in self.config.integrations:
             outcome = self._run_planfile([
                 self.config.command, "sync", integration, ".", "--direction", "to",
+                "--ticket", ticket_id,
             ])
             if outcome is None:
                 continue
@@ -316,8 +352,6 @@ class PlanfileReporter:
             cmd.extend(["--label", label])
         for integration in self.config.integrations:
             cmd.extend(["--integration", integration])
-        if self.config.sync_on_change and self.config.integrations:
-            cmd.append("--sync")
         # Koru treats Planfile ``files`` as the agent's allowed edit scope.
         # WUP runtime evidence under .wup/.intent is not source code and must
         # remain a description link rather than constraining the agent to edit
@@ -346,7 +380,8 @@ class PlanfileReporter:
                 timeout=30,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            self.console.print(f"[yellow]planfile ticket creation skipped: {exc} (cmd: {cmd[0]})[/yellow]")
+            action = " ".join(cmd[1:3])
+            self.console.print(f"[yellow]planfile {action} did not finish: {type(exc).__name__}[/yellow]")
             return None
         return result.returncode, (result.stdout or "").strip(), (result.stderr or "").strip()
 
