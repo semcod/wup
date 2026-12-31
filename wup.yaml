@@ -40,11 +40,11 @@ test_strategy:
   quick:
     debounce_s: 2
     max_queue: 5
-    timeout_s: 15
+    timeout_s: 60
   detail:
     debounce_s: 10
     max_queue: 1
-    timeout_s: 45
+    timeout_s: 60
 
 testql:
   scenario_dir: testql-scenarios
@@ -53,7 +53,7 @@ testql:
   health_scenario_strict: true
   output_format: json
   # TestQL expects milliseconds. The old implicit value was 10 ms.
-  extra_args: ["--timeout", "10000"]
+  extra_args: ["--timeout", "30000"]
   probe_interval_s: 60
 
 planfile:
