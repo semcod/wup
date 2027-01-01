@@ -14,7 +14,7 @@ def test_wup_testql_and_planfile_configuration_is_runnable():
     assert config.planfile.sync_on_change is True
     assert config.planfile.complete_on_recovery is True
     assert config.planfile.integrations == ["github"]
-    assert config.testql.extra_args == ["--timeout", "10000"]
+    assert config.testql.extra_args == ["--timeout", "30000"]
 
     integration = root / ".planfile" / "integrations.oql.planfile.yaml"
     assert integration.is_file()
